@@ -678,6 +678,7 @@ function npcbDraftFromMonster(monster) {
     d.legendaryActions = parseEntries(monster.legendaryActions, true)
     d.lairActions = parseEntries(monster.lairActions, false)
     d.selectedSpells = Array.isArray(monster.selectedSpells) ? monster.selectedSpells : []
+    d.legendaryActionUses = monster.legendaryActionUses || null
     d.description = monster.description || ''
   }
 
@@ -868,8 +869,7 @@ function npcbRenderForm() {
   const d = npcb.draft
 
   const formHTML = `
-    <div style="min-height:100%;background:linear-gradient(rgba(0,0,0,0.45), rgba(0,0,0,0.45)),
-                url('assets/Background.png') left -40px/1641px auto no-repeat fixed;">
+    <div style="min-height:100%;">
       <div style="background:#5C5C5C;border-bottom:4px solid #2E2F2D;
                   display:flex;align-items:center;justify-content:space-between;padding:16px 24px 12px 24px;gap:12px;
                   flex-shrink:0;padding-left:240px;box-sizing:border-box;">
@@ -1127,6 +1127,11 @@ function npcbSave() {
     compendiumData.npcs.push(entry)
     compendiumData.npcs.sort((a, b) => (a.properName || a.name).localeCompare(b.properName || b.name))
   }
+  // A second Save on this same draft must update this entry in place, not push
+  // another copy with a freshly-generated uid - see npcbBuildEntry()'s
+  // `npcb.originalUid || newRandomUid` fallback, which would otherwise mint a
+  // different uid on every save while originalUid stays null/stale.
+  npcb.originalUid = entry.uid
 
   // Save to campaign
   if (compendiumData.activeCampaign && compendiumData.campaigns) {

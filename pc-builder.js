@@ -578,8 +578,7 @@ function pcbRenderForm() {
   const levelItems = Array.from({length: 20}, (_, i) => i + 1)
 
   return `
-    <div style="min-height:100%;background:linear-gradient(rgba(0,0,0,0.45), rgba(0,0,0,0.45)),
-                url('assets/Background.png') left -40px/1641px auto no-repeat fixed;">
+    <div style="min-height:100%;">
       <div style="background:#5C5C5C;border-bottom:4px solid #2E2F2D;
                   display:flex;align-items:center;justify-content:space-between;padding:16px 24px 12px 24px;gap:12px;
                   flex-shrink:0;padding-left:240px;box-sizing:border-box;">
@@ -1147,6 +1146,11 @@ function pcbSave() {
   } else {
     compendiumData.players.push(pc)
   }
+  // A second Save on this same draft must update this entry in place, not push
+  // another copy with a freshly-generated uid - see the `pcb.originalUid || newRandomUid`
+  // fallback above, which would otherwise mint a different uid on every save while
+  // originalUid stays null/stale.
+  pcb.originalUid = pc.uid
 
   // Re-link the campaign's players/npcs arrays to the in-memory ones in case
   // they'd become disconnected (e.g. a freshly created campaign), matching

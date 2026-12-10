@@ -82,7 +82,7 @@ const MBS = {
   select: `background:#1A1C1E;border:1px solid #2E2F2D;color:#e0d5c5;
     padding:7px 10px;border-radius:4px;font-size:13px;font-family:var(--app-font);cursor:pointer;outline:none;`,
   label: `display:block;font-size:10px;color:#7B9BA8;letter-spacing:.1em;font-weight:700;margin-bottom:5px;`,
-  card: `background:#262F35;border:1px solid #2E2F2D;border-radius:6px;padding:20px;margin-bottom:14px;`,
+  card: `background:#262F35;border:4px solid #1A1C1E;border-radius:6px;padding:20px;margin-bottom:14px;`,
   cardHeader: `font-size:12px;color:#4587A2;font-weight:bold;letter-spacing:.08em;
     border-bottom:1px solid #2E2F2D;padding-bottom:8px;margin-bottom:14px;`,
   itemRow: `display:flex;align-items:center;gap:8px;padding:7px 8px;margin-bottom:4px;
@@ -974,9 +974,9 @@ function mbRenderCopyPickerResults(resultsElId, query, onSelectAttr) {
           const displaySize = window.expandSize ? window.expandSize(m.size) : m.size
           return `
           <div onclick="${onSelectAttr(m, idx)}"
-            style="background:#262F35;border:1px solid #2E2F2D;padding:12px;border-radius:4px;cursor:pointer;"
+            style="background:#262F35;border:4px solid #1A1C1E;padding:12px;border-radius:4px;cursor:pointer;"
             onmouseover="this.style.borderColor='#4a9a9a'"
-            onmouseout="this.style.borderColor='#2E2F2D'">
+            onmouseout="this.style.borderColor='#1A1C1E'">
             <div style="font-weight:bold;margin-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#7B9BA8;">
               ${m.properName || m.name}
             </div>
@@ -1052,9 +1052,7 @@ function renderMonsterBuilder() {
   }
   const d = mb.draft
   content.innerHTML = `
-    <div style="min-height:100%;background:linear-gradient(#5C5C5C 40px, transparent 40px),
-                linear-gradient(rgba(0,0,0,0.45), rgba(0,0,0,0.45)),
-                url('assets/Background.png') left -40px/1641px auto no-repeat fixed;">
+    <div style="min-height:100%;background:linear-gradient(#5C5C5C 40px, transparent 40px);">
       <div style="display:flex;align-items:center;gap:12px;
            padding:16px 20px 12px 20px;background:#5C5C5C;border-bottom:4px solid #2E2F2D;
            flex-shrink:0;padding-left:240px;box-sizing:border-box;">
@@ -3075,6 +3073,11 @@ function mbSave() {
     compendiumData.monsters.push(entry)
     compendiumData.monsters.sort((a,b) => a.name.localeCompare(b.name))
   }
+  // A second Save on this same draft (before the builder navigates away - e.g. a fast
+  // double-click, or editing further without leaving the form) must update this entry
+  // in place, not push another copy - mb.originalName was still null/stale from the
+  // "create new" state, which is exactly how this bug produced duplicate saves.
+  mb.originalName = entry.name
 
   saveCompendium({monsters: compendiumData.monsters, spells: compendiumData.spells})
   mb.dirty = false

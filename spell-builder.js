@@ -318,9 +318,9 @@ function sbUpdatePickerResults() {
           const schoolName = s.school || 'Unknown'
           return `
           <div onclick="sbSelectSpell('${s.name.replace(/'/g, "\\'")}')"
-            style="background:#262F35;border:1px solid #2E2F2D;padding:12px;border-radius:4px;cursor:pointer;"
+            style="background:#262F35;border:4px solid #1A1C1E;padding:12px;border-radius:4px;cursor:pointer;"
             onmouseover="this.style.borderColor='#4a9a9a'"
-            onmouseout="this.style.borderColor='#2E2F2D'">
+            onmouseout="this.style.borderColor='#1A1C1E'">
             <div style="font-weight:bold;margin-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#7B9BA8;">
               ${s.name}
             </div>
@@ -364,9 +364,7 @@ function renderSpellBuilderForm() {
   const esc = (str) => String(str || '').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
   content.innerHTML = `
-    <div style="min-height:100%;background:linear-gradient(#5C5C5C 40px, transparent 40px),
-                linear-gradient(rgba(0,0,0,0.45), rgba(0,0,0,0.45)),
-                url('assets/Background.png') left -40px/1641px auto no-repeat fixed;">
+    <div style="min-height:100%;background:linear-gradient(#5C5C5C 40px, transparent 40px);">
       <!-- Header -->
       <div style="display:flex;align-items:center;gap:12px;padding:16px 20px 12px 20px;
            background:#5C5C5C;border-bottom:4px solid #2E2F2D;flex-shrink:0;
@@ -391,7 +389,7 @@ function renderSpellBuilderForm() {
       <div style="padding:20px;max-width:800px;margin:0 auto;">
 
       <!-- Block 1: Main spell data -->
-      <div style="background:#262F35;border:1px solid #2E2F2D;border-radius:6px;padding:20px;margin-bottom:14px;">
+      <div style="background:#262F35;border:4px solid #1A1C1E;border-radius:6px;padding:20px;margin-bottom:14px;">
 
         <!-- Name -->
         <div style="margin-bottom:20px;">
@@ -487,7 +485,7 @@ function renderSpellBuilderForm() {
       </div>
 
       <!-- Block 2: Classes and Source (FIX 5: Rename Classes) -->
-      <div style="background:#262F35;border:1px solid #2E2F2D;border-radius:6px;padding:20px;margin-bottom:40px;">
+      <div style="background:#262F35;border:4px solid #1A1C1E;border-radius:6px;padding:20px;margin-bottom:40px;">
 
         <!-- Classes/Subclasses -->
         <div style="margin-bottom:20px;">
@@ -731,6 +729,12 @@ function sbSave() {
     // New spell
     compendiumData.spells.push(spell)
   }
+  // A second Save on this same draft must update this entry in place - without this,
+  // sb.originalName stays null/stale and the duplicate-name check above blocks the
+  // second save outright (same root cause as the identical bug fixed in
+  // mbSave()/npcbSave()/pcbSave(), just surfacing as a blocked save here instead of
+  // a silent duplicate, since spells are matched by name).
+  sb.originalName = spell.name
 
   // Save to storage
   saveCompendium({ monsters: compendiumData.monsters, spells: compendiumData.spells })

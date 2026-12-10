@@ -311,22 +311,26 @@ const ABILITY_NAMES = {
   0: 'STR', 1: 'DEX', 2: 'CON', 3: 'INT', 4: 'WIS', 5: 'CHA'
 }
 
+// Spell/class-effect conditions, kept visually and positionally separate from the
+// standard SRD conditions below - see sortConditionsSpecialFirst() and the dropdown
+// divider in buildCard().
+const SPECIAL_CONDITIONS = ['Raging', "Hunter's Mark", 'Hex']
+
 const CONDITIONS = [
   'Blinded','Charmed','Deafened','Exhaustion','Frightened','Grappled',
   'Incapacitated','Invisible','Paralyzed','Petrified','Poisoned',
-  'Prone','Raging','Restrained','Stunned','Unconscious'
+  'Prone','Restrained','Stunned','Unconscious',
+  ...SPECIAL_CONDITIONS
 ]
 
-// Alphabetical, except "Raging" always sorts to the front - shared by both the active
-// condition chips on a combatant and the "+ Condition" add-dropdown, so the two stay consistent.
-function sortConditionsRagingFirst(conditions) {
-  const sorted = [...conditions].sort((a, b) => a.localeCompare(b, undefined, {sensitivity: 'base'}))
-  const ragingIdx = sorted.indexOf('Raging')
-  if (ragingIdx > -1) {
-    sorted.splice(ragingIdx, 1)
-    sorted.unshift('Raging')
-  }
-  return sorted
+// Alphabetical, except SPECIAL_CONDITIONS always sort to the front (in their declared
+// order) - shared by both the active condition chips on a combatant and the "+ Condition"
+// add-dropdown, so the two stay consistent.
+function sortConditionsSpecialFirst(conditions) {
+  const special = SPECIAL_CONDITIONS.filter(c => conditions.includes(c))
+  const standard = conditions.filter(c => !SPECIAL_CONDITIONS.includes(c))
+    .sort((a, b) => a.localeCompare(b, undefined, {sensitivity: 'base'}))
+  return [...special, ...standard]
 }
 
 // ── Navigation History ────────────────────────────────────────────
@@ -635,6 +639,19 @@ function parseAttackFromText(text) {
   return result
 }
 
+// The <recharge> XML tag mixes several conventions: a bare number, "D5"/"D6"
+// (dice notation - recharges on a roll of 5/6 on a d6), "N/DAY", and "LONG"/
+// "SHORT" (rest-based). Plain parseInt() handles a bare number or "N/DAY" fine,
+// but chokes on the "D"-prefixed form - parseInt("D5") is NaN, which silently
+// becomes null on save, losing the recharge threshold entirely (confirmed via
+// scripts/audit-monster-data-integrity.js: 132 actions affected). Strip a
+// leading D/d before parsing so the real digit survives either way.
+function parseRechargeValue(raw) {
+  if (!raw) return null
+  const n = parseInt(String(raw).replace(/^[Dd]/, ''), 10)
+  return isNaN(n) ? null : n
+}
+
 function getBlocks(node, tag) {
   return Array.from(node.querySelectorAll(tag)).map(el => {
     const nameEl = el.querySelector('name')
@@ -645,7 +662,7 @@ function getBlocks(node, tag) {
       text: texts || el.textContent.trim(),
       charges: el.querySelector('charges') ? parseInt(el.querySelector('charges').textContent) : null,
       chargesCurrent: el.querySelector('chargesCurrent') ? parseInt(el.querySelector('chargesCurrent').textContent) : null,
-      recharge: el.querySelector('recharge') ? parseInt(el.querySelector('recharge').textContent) : null,
+      recharge: el.querySelector('recharge') ? parseRechargeValue(el.querySelector('recharge').textContent) : null,
     }
 
     // Parse attack data from XML <attack> element (format: Name|Bonus|Damage) — never for a
@@ -830,6 +847,31 @@ function abilityBox(label, score) {
 }
 
 // ── Compendium Parser ─────────────────────────────────────────────
+// Derives the newer structured fields (savingThrows[]/skills[]/proficiencyBonus/
+// selectedSpells[]/spellSaveDC/spellAttackMod) from the legacy string fields
+// (save/skill/vulnerable/resist/immune/conditionImmune/spells/traits/actions) a
+// freshly-parsed monster already has. Reuses the exact same derivation already
+// proven correct at render time (mbFromCompendium/parseMonsterSpells/
+// deriveSpellcastingDCAndAtk) so imported data matches what the app already shows,
+// instead of leaving these fields permanently undefined on disk.
+function deriveStructuredMonsterFields(monster) {
+  const out = {}
+  if (!monster._draft && typeof window.mbFromCompendium === 'function') {
+    const draft = window.mbFromCompendium(monster)
+    if (draft.savingThrows && draft.savingThrows.length) out.savingThrows = draft.savingThrows
+    if (draft.skills && draft.skills.length) out.skills = draft.skills
+    if (draft.proficiencyBonus) out.proficiencyBonus = draft.proficiencyBonus
+  }
+  const rawSpells = parseMonsterSpells(monster.spells, monster.traits, monster.actions)
+  if (rawSpells && rawSpells.length) out.selectedSpells = enrichSelectedSpells(rawSpells)
+  if (!monster.spellSaveDC && !monster.spellAttackMod) {
+    const derived = deriveSpellcastingDCAndAtk(monster.traits, monster.actions)
+    if (derived.spellSaveDC != null) out.spellSaveDC = derived.spellSaveDC
+    if (derived.spellAttackMod != null) out.spellAttackMod = derived.spellAttackMod
+  }
+  return out
+}
+
 function parseMonsterNode(m) {
   // Parse type and extract subtype/tag
   const rawType = getText(m, 'type')
@@ -878,7 +920,7 @@ function parseMonsterNode(m) {
   // Only set tag if subtypeTag is non-empty
   const normalizedTag = subtypeTag ? titleCase(subtypeTag) : undefined
 
-  return {
+  const parsed = {
     name: getText(m, 'name'),
     size: getText(m, 'size'),
     type: normalizedType,
@@ -903,6 +945,11 @@ function parseMonsterNode(m) {
     passive: getText(m, 'passive'),
     languages: getText(m, 'languages'),
     cr: getText(m, 'cr'),
+    // 2024-format source XML carries a dedicated <init> tag with the real Initiative
+    // bonus (already including any proficiency/expertise the creature gets) - older
+    // entries have no such tag, so this is left undefined and resolveInitiativeBonus()
+    // falls back to the plain DEX modifier, same as before this field existed.
+    initiativeBonus: (v => v ? parseInt(v) : undefined)(getText(m, 'init')),
     traits: getBlocks(m, 'trait'),
     actions: getBlocks(m, 'action'),
     bonusActions: getBlocks(m, 'bonus'),
@@ -912,6 +959,8 @@ function parseMonsterNode(m) {
     spells: getText(m, 'spells'),
     slots: getText(m, 'slots'),
   }
+  Object.assign(parsed, deriveStructuredMonsterFields(parsed))
+  return parsed
 }
 
 function parseSpellNode(s) {
@@ -1667,14 +1716,14 @@ function openSettings() {
   `
 
   const btnStyle = `
-    display:block;width:100%;background:#262F35;border:1px solid #2a3a5a;
+    display:block;width:100%;background:#262F35;border:1px solid #1A1C1E;
     color:#e0d5c5;padding:10px 16px;margin-bottom:8px;cursor:pointer;
     font-size:13px;text-align:left;font-family:var(--app-font);
     border-radius:4px;transition:background .15s,border-color .15s;
   `
 
   const subBtnStyle = `
-    display:block;width:calc(100% - 20px);background:#262F35;border:1px solid #2a3a5a;
+    display:block;width:calc(100% - 20px);background:#262F35;border:1px solid #1A1C1E;
     color:#e0d5c5;padding:8px 14px;margin-bottom:6px;margin-left:20px;cursor:pointer;
     font-size:12px;text-align:left;font-family:var(--app-font);
     border-radius:4px;transition:background .15s,border-color .15s;box-sizing:border-box;
@@ -1682,7 +1731,7 @@ function openSettings() {
 
   const headerStyle = `
     display:flex;align-items:center;width:100%;background:#262F35;
-    border:1px solid #2a3a5a;color:#e0d5c5;padding:10px 16px;
+    border:1px solid #1A1C1E;color:#e0d5c5;padding:10px 16px;
     margin-bottom:8px;cursor:pointer;font-size:14px;font-weight:700;
     text-align:left;font-family:var(--app-font);border-radius:4px;
     transition:background .15s,border-color .15s;letter-spacing:.1em;
@@ -1712,7 +1761,7 @@ function openSettings() {
         <button onclick="toggleImportSection()"
           style="${headerStyle}"
           onmouseover="this.style.background='#0f3460';this.style.borderColor='#4a9a9a'"
-          onmouseout="this.style.background='#262F35';this.style.borderColor='#2a3a5a'">
+          onmouseout="this.style.background='#262F35';this.style.borderColor='#1A1C1E'">
           <span id="import-arrow" style="margin-right:8px;font-size:10px;">▶</span>
           IMPORT...
         </button>
@@ -1720,31 +1769,31 @@ function openSettings() {
           <button onclick="addToCompendium();document.getElementById('settings-modal').remove()"
             style="${subBtnStyle}"
             onmouseover="this.style.background='#0f3460';this.style.borderColor='#4a9a9a'"
-            onmouseout="this.style.background='#262F35';this.style.borderColor='#2a3a5a'">
+            onmouseout="this.style.background='#262F35';this.style.borderColor='#1A1C1E'">
             Add to Compendium (XML)
           </button>
           <button onclick="importXML();document.getElementById('settings-modal').remove()"
             style="${subBtnStyle}"
             onmouseover="this.style.background='#0f3460';this.style.borderColor='#4a9a9a'"
-            onmouseout="this.style.background='#262F35';this.style.borderColor='#2a3a5a'">
+            onmouseout="this.style.background='#262F35';this.style.borderColor='#1A1C1E'">
             Re-import Compendium (XML)
           </button>
           <button onclick="importCampaignXML();document.getElementById('settings-modal').remove()"
             style="${subBtnStyle}"
             onmouseover="this.style.background='#0f3460';this.style.borderColor='#4a9a9a'"
-            onmouseout="this.style.background='#262F35';this.style.borderColor='#2a3a5a'">
+            onmouseout="this.style.background='#262F35';this.style.borderColor='#1A1C1E'">
             Import New Campaign (XML)
           </button>
           <button onclick="reimportCampaignXML();document.getElementById('settings-modal').remove()"
             style="${subBtnStyle}"
             onmouseover="this.style.background='#0f3460';this.style.borderColor='#4a9a9a'"
-            onmouseout="this.style.background='#262F35';this.style.borderColor='#2a3a5a'">
+            onmouseout="this.style.background='#262F35';this.style.borderColor='#1A1C1E'">
             Re-import Existing Campaign (XML)
           </button>
           <button onclick="restoreFromBackup();document.getElementById('settings-modal').remove()"
             style="${subBtnStyle}"
             onmouseover="this.style.background='#0f3460';this.style.borderColor='#4a9a9a'"
-            onmouseout="this.style.background='#262F35';this.style.borderColor='#2a3a5a'">
+            onmouseout="this.style.background='#262F35';this.style.borderColor='#1A1C1E'">
             Restore from Backup (JSON)
           </button>
         </div>
@@ -1754,7 +1803,7 @@ function openSettings() {
         <button onclick="toggleExportSection()"
           style="${headerStyle}"
           onmouseover="this.style.background='#0f3460';this.style.borderColor='#4a9a9a'"
-          onmouseout="this.style.background='#262F35';this.style.borderColor='#2a3a5a'">
+          onmouseout="this.style.background='#262F35';this.style.borderColor='#1A1C1E'">
           <span id="export-arrow" style="margin-right:8px;font-size:10px;">▶</span>
           EXPORT...
         </button>
@@ -1762,19 +1811,19 @@ function openSettings() {
           <button onclick="exportCompendium();document.getElementById('settings-modal').remove()"
             style="${subBtnStyle}"
             onmouseover="this.style.background='#0f3460';this.style.borderColor='#4a9a9a'"
-            onmouseout="this.style.background='#262F35';this.style.borderColor='#2a3a5a'">
+            onmouseout="this.style.background='#262F35';this.style.borderColor='#1A1C1E'">
             Export Compendium
           </button>
           <button onclick="exportActiveCampaign();document.getElementById('settings-modal').remove()"
             style="${subBtnStyle}"
             onmouseover="this.style.background='#0f3460';this.style.borderColor='#4a9a9a'"
-            onmouseout="this.style.background='#262F35';this.style.borderColor='#2a3a5a'">
+            onmouseout="this.style.background='#262F35';this.style.borderColor='#1A1C1E'">
             Export Active Campaign
           </button>
           <button onclick="exportFullBackup();document.getElementById('settings-modal').remove()"
             style="${subBtnStyle}"
             onmouseover="this.style.background='#0f3460';this.style.borderColor='#4a9a9a'"
-            onmouseout="this.style.background='#262F35';this.style.borderColor='#2a3a5a'">
+            onmouseout="this.style.background='#262F35';this.style.borderColor='#1A1C1E'">
             Full Backup (JSON)
           </button>
         </div>
@@ -1787,19 +1836,19 @@ function openSettings() {
         <button onclick="setAppFont('Cinzel')"
           style="${btnStyle}font-family:'Cinzel',Georgia,serif;"
           onmouseover="this.style.background='#0f3460';this.style.borderColor='#4a9a9a'"
-          onmouseout="this.style.background='#262F35';this.style.borderColor='#2a3a5a'">
+          onmouseout="this.style.background='#262F35';this.style.borderColor='#1A1C1E'">
           Cinzel (Default)
         </button>
         <button onclick="setAppFont('Grenze')"
           style="${btnStyle}font-family:'Grenze',serif;"
           onmouseover="this.style.background='#0f3460';this.style.borderColor='#4a9a9a'"
-          onmouseout="this.style.background='#262F35';this.style.borderColor='#2a3a5a'">
+          onmouseout="this.style.background='#262F35';this.style.borderColor='#1A1C1E'">
           Grenze
         </button>
         <button onclick="setAppFont('Times New Roman')"
           style="${btnStyle}font-family:'Times New Roman',Times,serif;"
           onmouseover="this.style.background='#0f3460';this.style.borderColor='#4a9a9a'"
-          onmouseout="this.style.background='#262F35';this.style.borderColor='#2a3a5a'">
+          onmouseout="this.style.background='#262F35';this.style.borderColor='#1A1C1E'">
           Times New Roman
         </button>
       </div>
@@ -1808,7 +1857,7 @@ function openSettings() {
         <div style="font-size:14px;color:#e0d5c5;letter-spacing:.1em;font-weight:700;margin-bottom:10px;">
           DICE ROLLER
         </div>
-        <div style="padding:10px 16px;background:#262F35;border:1px solid #2a3a5a;border-radius:4px;">
+        <div style="padding:10px 16px;background:#262F35;border:1px solid #1A1C1E;border-radius:4px;">
           ${circleToggle('die-labels-toggle', localStorage.getItem('showDieLabels') === 'true',
             `toggleDieLabels(!(localStorage.getItem('showDieLabels') === 'true'))`,
             'Show Die Labels')}
@@ -1823,7 +1872,7 @@ function openSettings() {
           <button onclick="showNewCampaignForm()"
             style="${btnStyle}"
             onmouseover="this.style.background='#0f3460';this.style.borderColor='#4a9a9a'"
-            onmouseout="this.style.background='#262F35';this.style.borderColor='#2a3a5a'">
+            onmouseout="this.style.background='#262F35';this.style.borderColor='#1A1C1E'">
             + New Campaign
           </button>
         </div>
@@ -1832,7 +1881,7 @@ function openSettings() {
             <button onclick="showRenameCampaignForm()"
               style="${btnStyle}"
               onmouseover="this.style.background='#0f3460';this.style.borderColor='#4a9a9a'"
-              onmouseout="this.style.background='#262F35';this.style.borderColor='#2a3a5a'">
+              onmouseout="this.style.background='#262F35';this.style.borderColor='#1A1C1E'">
               Rename Current Campaign
             </button>
           </div>
@@ -1863,7 +1912,7 @@ function openSettings() {
         <button onclick="showWelcomeModal()"
           style="${btnStyle}"
           onmouseover="this.style.background='#0f3460';this.style.borderColor='#4a9a9a'"
-          onmouseout="this.style.background='#262F35';this.style.borderColor='#2a3a5a'">
+          onmouseout="this.style.background='#262F35';this.style.borderColor='#1A1C1E'">
           Show Welcome Guide
         </button>
       </div>
@@ -1897,7 +1946,7 @@ function openSettings() {
         <button onclick="openBuyMeACoffee()"
           style="${btnStyle}margin-top:16px;"
           onmouseover="this.style.background='#0f3460';this.style.borderColor='#4a9a9a'"
-          onmouseout="this.style.background='#262F35';this.style.borderColor='#2a3a5a'">
+          onmouseout="this.style.background='#262F35';this.style.borderColor='#1A1C1E'">
           &#9749; Buy Me a Coffee
         </button>
       </div>
@@ -2086,19 +2135,19 @@ function showFormatChoice(onJSON, onXML) {
       </h3>
       <div style="display:flex;flex-direction:column;gap:10px;">
         <button id="format-json-btn"
-          style="background:#262F35;border:1px solid #2a3a5a;color:#e0d5c5;
+          style="background:#262F35;border:1px solid #1A1C1E;color:#e0d5c5;
                  padding:12px;cursor:pointer;border-radius:4px;font-size:14px;
                  font-family:var(--app-font);transition:background .15s,border-color .15s;"
           onmouseover="this.style.background='#0f3460';this.style.borderColor='#4a9a9a'"
-          onmouseout="this.style.background='#1e3535';this.style.borderColor='#2a3a5a'">
+          onmouseout="this.style.background='#1e3535';this.style.borderColor='#1A1C1E'">
           Export as JSON
         </button>
         <button id="format-xml-btn"
-          style="background:#262F35;border:1px solid #2a3a5a;color:#e0d5c5;
+          style="background:#262F35;border:1px solid #1A1C1E;color:#e0d5c5;
                  padding:12px;cursor:pointer;border-radius:4px;font-size:14px;
                  font-family:var(--app-font);transition:background .15s,border-color .15s;"
           onmouseover="this.style.background='#0f3460';this.style.borderColor='#4a9a9a'"
-          onmouseout="this.style.background='#1e3535';this.style.borderColor='#2a3a5a'">
+          onmouseout="this.style.background='#1e3535';this.style.borderColor='#1A1C1E'">
           Export as XML
         </button>
         <button id="format-cancel-btn"
@@ -2887,10 +2936,10 @@ function renderHome(container) {
             <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;">
               ${compendiumData.players.map(p => `
               <div onclick="showPC(decodeURIComponent(this.dataset.uid))" data-uid="${encodeURIComponent(p.uid)}"
-                style="background:#262F35;border:1px solid #1e2d4a;padding:14px;border-radius:5px;
+                style="background:#262F35;border:4px solid #1A1C1E;padding:14px;border-radius:5px;
                        cursor:pointer;position:relative;"
                 onmouseover="this.style.borderColor='#4a9a9a'"
-                onmouseout="this.style.borderColor='#1e2d4a'">
+                onmouseout="this.style.borderColor='#1A1C1E'">
                 ${p.portrait ? `
                   <img src="${p.portrait}" style="position:absolute;top:8px;right:8px;width:40px;height:40px;
                        border-radius:50%;object-fit:cover;border:2px solid #4587A2;">
@@ -2967,10 +3016,10 @@ function renderHome(container) {
             <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;">
               ${homeNpcs.map(p => `
               <div onclick="showNPC(decodeURIComponent(this.dataset.uid))" data-uid="${encodeURIComponent(p.uid)}"
-                style="background:#262F35;border:1px solid #1e2d4a;padding:14px;border-radius:5px;
+                style="background:#262F35;border:4px solid #1A1C1E;padding:14px;border-radius:5px;
                        cursor:pointer;position:relative;"
                 onmouseover="this.style.borderColor='#4a9a9a'"
-                onmouseout="this.style.borderColor='#1e2d4a'">
+                onmouseout="this.style.borderColor='#1A1C1E'">
                 ${p.portrait || p._draft?.portrait ? `
                   <img src="${p.portrait || p._draft?.portrait}" style="position:absolute;top:8px;right:8px;width:40px;height:40px;
                        border-radius:50%;object-fit:cover;border:2px solid #4587A2;">
@@ -3280,9 +3329,7 @@ window.encBack = encBack
 function renderEncounterBuilder(container) {
   container.innerHTML = `
     <div style="height:100%;display:flex;flex-direction:column;
-                background:linear-gradient(#5C5C5C 40px, transparent 40px),
-                linear-gradient(rgba(0,0,0,0.45), rgba(0,0,0,0.45)),
-                url('assets/Background.png') left -40px/1641px auto no-repeat fixed;">
+                background:linear-gradient(#5C5C5C 40px, transparent 40px);">
       <div id="enc-topbar"
         style="display:flex;align-items:center;gap:12px;
                padding:16px 20px 12px 20px;background:#5C5C5C;border-bottom:4px solid #2E2F2D;
@@ -3312,13 +3359,13 @@ function renderEncounterBuilder(container) {
           ▶ Start
         </button>
         <button id="btn-end-combat" onclick="endCombat()" disabled
-          style="background:#262F35;color:#444;border:1px solid #2a3a5a;padding:6px 13px;
+          style="background:#262F35;color:#444;border:1px solid #1A1C1E;padding:6px 13px;
                  cursor:not-allowed;border-radius:4px;font-size:12px;font-family:var(--app-font);
                  white-space:nowrap;">
           ■ End
         </button>
         <button id="enc-notes-btn" onclick="toggleEncNotes()"
-          style="background:#262F35;color:#e0d5c5;border:1px solid #2a3a5a;padding:6px 13px;
+          style="background:#262F35;color:#e0d5c5;border:1px solid #1A1C1E;padding:6px 13px;
                  cursor:pointer;border-radius:4px;font-family:var(--app-font);font-size:12px;
                  white-space:nowrap;">
           &#128203; Notes
@@ -3583,21 +3630,26 @@ function buildCard(c, isActive) {
     return 10
   }
 
-  const availConds = sortConditionsRagingFirst(CONDITIONS.filter(cond => !c.conditions.includes(cond)))
-  const sortedConditions = sortConditionsRagingFirst(c.conditions)
+  const availConds = sortConditionsSpecialFirst(CONDITIONS.filter(cond => !c.conditions.includes(cond)))
+  const sortedConditions = sortConditionsSpecialFirst(c.conditions)
   const activeChips = sortedConditions.map(cond => {
-    const isRaging = cond === 'Raging'
+    const isSpecial = SPECIAL_CONDITIONS.includes(cond)
     return `
     <span style="display:inline-flex;align-items:center;gap:3px;padding:2px 8px 2px 10px;
-                 border-radius:10px;font-size:12px;background:${isRaging ? '#8b2020' : '#4a9a9a'};color:#e0d5c5;margin:2px;">
+                 border-radius:10px;font-size:12px;background:${isSpecial ? '#8b2020' : '#4a9a9a'};color:#e0d5c5;margin:2px;">
       ${cond}
-      <button onclick="removeCondition('${c.uid}','${cond}')"
+      <button onclick="removeCondition('${c.uid}','${cond.replace(/'/g, "\\'")}')"
         style="background:none;border:none;color:#e0d5c5;cursor:pointer;font-size:14px;
                line-height:1;padding:0;margin-left:2px;opacity:.7;" title="Remove">×</button>
     </span>`
   }).join('')
-  const condDropItems = availConds.map(cond => `
-    <div onclick="addCondFromDrop('${c.uid}','${cond}')"
+  // Divider sits right after the last available special condition (Raging/Hunter's
+  // Mark/Hex), separating it from the standard alphabetical SRD conditions below -
+  // availConds is already special-first sorted, so this is just a boundary index.
+  const lastSpecialIdx = availConds.reduce((last, cond, i) => SPECIAL_CONDITIONS.includes(cond) ? i : last, -1)
+  const condDropItems = availConds.map((cond, i) => `
+    ${i === lastSpecialIdx + 1 && lastSpecialIdx > -1 ? '<div style="border-top:1px solid #2a3a5a;margin:4px 0;"></div>' : ''}
+    <div onclick="addCondFromDrop('${c.uid}','${cond.replace(/'/g, "\\'")}')"
       style="padding:6px 12px;cursor:pointer;font-size:12px;color:#aaa;white-space:nowrap;"
       onmouseover="this.style.background='#142840';this.style.color='#e0d5c5';"
       onmouseout="this.style.background='transparent';this.style.color='#aaa';">
@@ -3945,7 +3997,7 @@ function buildCard(c, isActive) {
   return `
     <div id="card-${c.uid}"
       style="min-width:420px;max-width:420px;background:#262F35;flex-shrink:0;
-             border:${isActive ? '6px' : '2px'} solid ${isActive ? '#4587A2' : '#1e2d4a'};border-radius:6px;
+             border:${isActive ? '6px' : '4px'} solid ${isActive ? '#4587A2' : '#1A1C1E'};border-radius:6px;
              padding:16px;align-self:flex-start;position:relative;
              max-height:100%;overflow-y:auto;overflow-x:visible;padding-bottom:80px;
              scrollbar-width:none;-ms-overflow-style:none;">
@@ -4384,7 +4436,7 @@ function buildCard(c, isActive) {
           </div>
           <div id="desc-${c.uid}"
             style="display:none;color:#b8b0a0;font-size:12px;line-height:1.5;white-space:pre-wrap;">
-            ${c.description || c.text}
+            ${renderMarkdown(c.description || c.text || '')}
           </div>
         </div>
       ` : ''}
@@ -4634,7 +4686,7 @@ function endCombat() {
     btn.textContent = '▶ Start'
     btn.onclick = startCombat
   }
-  if (e) { e.disabled = true; e.style.color = '#444'; e.style.background = '#262F35'; e.style.border = '1px solid #2a3a5a'; e.style.cursor = 'not-allowed' }
+  if (e) { e.disabled = true; e.style.color = '#444'; e.style.background = '#262F35'; e.style.border = '1px solid #1A1C1E'; e.style.cursor = 'not-allowed' }
   refreshInitSidebar()
   refreshCards()
 }
@@ -4851,6 +4903,8 @@ function addFromPC(uid) {
     bonusActions: mapActionsForCombatant(pc.bonusActions),
     reactions: mapActionsForCombatant(pc.reactions),
     legendaryActions: mapActionsForCombatant(pc.legendaryActions),
+    legendaryActionUses: pc.legendaryActionUses || null,
+    legendaryActionUsesCurrent: pc.legendaryActionUses || null,
     lairs: mapActionsForCombatant(pc.lairActions),
     spellSlots,
     dailySpells: parseDailySpells(pcTraits),
@@ -5796,12 +5850,12 @@ function cancelNewCampaign() {
 
   container.innerHTML = `
     <button onclick="showNewCampaignForm()"
-      style="display:block;width:100%;background:#262F35;border:1px solid #2a3a5a;
+      style="display:block;width:100%;background:#262F35;border:1px solid #1A1C1E;
              color:#e0d5c5;padding:10px 16px;margin-bottom:8px;cursor:pointer;
              font-size:13px;text-align:left;font-family:var(--app-font);
              border-radius:4px;transition:background .15s,border-color .15s;"
       onmouseover="this.style.background='#0f3460';this.style.borderColor='#4a9a9a'"
-      onmouseout="this.style.background='#262F35';this.style.borderColor='#2a3a5a'">
+      onmouseout="this.style.background='#262F35';this.style.borderColor='#1A1C1E'">
       + New Campaign
     </button>
   `
@@ -6392,8 +6446,8 @@ function renderMonsterGrid(monsters) {
     const isThirdParty = m._draft?.thirdParty || m.thirdParty
     return `
     <div onclick="showMonster(decodeURIComponent(this.dataset.name))" data-name="${encodeURIComponent(m.name)}"
-      style="background:#262F35;border:1px solid #1e2d4a;padding:12px;border-radius:4px;cursor:pointer;"
-      onmouseover="this.style.borderColor='#4a9a9a'" onmouseout="this.style.borderColor='#1e2d4a'">
+      style="background:#262F35;border:4px solid #1A1C1E;padding:12px;border-radius:4px;cursor:pointer;"
+      onmouseover="this.style.borderColor='#4a9a9a'" onmouseout="this.style.borderColor='#1A1C1E'">
       <div style="font-weight:bold;margin-bottom:4px;color:#7B9BA8;">
         ${m.name}
       </div>
@@ -6470,11 +6524,11 @@ function buildMonsterDetailCard(m) {
     const entry = window.MB_CR_TABLE?.find(e => e.cr === String(cr))
     return entry ? `${cr} (${entry.xp.toLocaleString()} XP)` : cr
   }
-  function absec(title, items) {
+  function absec(title, items, usesTotal) {
     if (!items || !items.length) return ''
     return `<div style="margin-top:14px;">
       <div style="font-size:15px;color:#4a9a9a;letter-spacing:.08em;font-weight:700;
-                  margin-bottom:6px;">${title}</div>
+                  margin-bottom:6px;">${title}${usesTotal ? ` <span style="font-size:11px;color:#888;font-weight:400;letter-spacing:normal;">(${usesTotal} per round)</span>` : ''}</div>
       ${items.map(it => `<div style="margin-bottom:12px;font-size:13px;line-height:1.6;white-space:pre-wrap;">${it.name ? `<strong style="font-size:14.5px;color:#7B9BA8;">${it.name}${statBlockUsageStr(it)}.</strong> ` : ''}${renderMarkdown((it.text||'').trim())}</div>`).join('')}
     </div>`
   }
@@ -6484,7 +6538,7 @@ function buildMonsterDetailCard(m) {
   const isThirdParty = m._draft?.thirdParty || m.thirdParty
 
   return `
-    <div style="background:#262F35;border:none;border-radius:6px;
+    <div style="background:#262F35;border:4px solid #1A1C1E;border-radius:6px;
                 padding:20px;max-width:840px;font-family:var(--app-font);color:#e0d5c5;">
       <div style="position:relative;margin-bottom:8px;padding-bottom:${m.portrait ? '12px' : '0'};">
         ${m.portrait ? `
@@ -6568,7 +6622,7 @@ function buildMonsterDetailCard(m) {
       ${absec('ACTIONS', m.actions)}
       ${absec('BONUS ACTIONS', m.bonusActions)}
       ${absec('REACTIONS', m.reactions)}
-      ${absec('LEGENDARY ACTIONS', m.legendaryActions)}
+      ${absec('LEGENDARY ACTIONS', m.legendaryActions, m.legendaryActionUses)}
       ${absec('LAIR ACTIONS', m.lairActions)}
       ${(() => {
         // Get spells from _draft if available, otherwise parse from spellcasting trait/action
@@ -6691,7 +6745,7 @@ function buildMonsterDetailCard(m) {
         <div style="margin-top:14px;">
           <div style="font-size:12px;color:#4a9a9a;letter-spacing:.08em;font-weight:700;
                       margin-bottom:6px;">DESCRIPTION</div>
-          <div style="font-size:13px;color:#b8b0a0;line-height:1.6;white-space:pre-wrap;">${m.description}</div>
+          <div style="font-size:13px;color:#b8b0a0;line-height:1.6;white-space:pre-wrap;">${renderMarkdown(m.description)}</div>
         </div>` : ''}
       ${m.environments && m.environments.length > 0 ? `
         <div style="margin-top:14px;">
@@ -6727,11 +6781,11 @@ function buildNPCDetailCard(npc) {
     const entry = window.MB_CR_TABLE?.find(e => e.cr === String(cr))
     return entry ? `${cr} (${entry.xp.toLocaleString()} XP)` : cr
   }
-  function absec(title, items) {
+  function absec(title, items, usesTotal) {
     if (!items || !items.length) return ''
     return `<div style="margin-top:14px;">
       <div style="font-size:15px;color:#4a9a9a;letter-spacing:.08em;font-weight:700;
-                  margin-bottom:6px;">${title}</div>
+                  margin-bottom:6px;">${title}${usesTotal ? ` <span style="font-size:11px;color:#888;font-weight:400;letter-spacing:normal;">(${usesTotal} per round)</span>` : ''}</div>
       ${items.map(it => `<div style="margin-bottom:12px;font-size:13px;line-height:1.6;white-space:pre-wrap;">${it.name ? `<strong style="font-size:14.5px;color:#7B9BA8;">${it.name}${statBlockUsageStr(it)}.</strong> ` : ''}${renderMarkdown((it.text||'').trim())}</div>`).join('')}
     </div>`
   }
@@ -6770,7 +6824,7 @@ function buildNPCDetailCard(npc) {
         Delete
       </button>
     </div>
-    <div style="background:#262F35;border:none;border-radius:6px;
+    <div style="background:#262F35;border:4px solid #1A1C1E;border-radius:6px;
                 padding:20px;max-width:840px;font-family:var(--app-font);color:#e0d5c5;">
       <div style="position:relative;padding-bottom:${npc.portrait || npc._draft?.portrait ? '12px' : '0'};">
         ${npc.portrait || npc._draft?.portrait ? `
@@ -6888,7 +6942,7 @@ function buildNPCDetailCard(npc) {
       ${absec('ACTIONS', npc.actions)}
       ${absec('BONUS ACTIONS', npc.bonusActions)}
       ${absec('REACTIONS', npc.reactions)}
-      ${absec('LEGENDARY ACTIONS', npc.legendaryActions)}
+      ${absec('LEGENDARY ACTIONS', npc.legendaryActions, npc.legendaryActionUses)}
       ${absec('LAIR ACTIONS', npc.lairActions)}
       ${(() => {
         // Build spell display from selectedSpells or convert from spells array
@@ -7014,7 +7068,7 @@ function buildNPCDetailCard(npc) {
         <div style="margin-top:14px;">
           <div style="font-size:12px;color:#4a9a9a;letter-spacing:.08em;font-weight:700;
                       margin-bottom:6px;">DESCRIPTION</div>
-          <div style="font-size:13px;color:#b8b0a0;line-height:1.6;white-space:pre-wrap;">${npc.description}</div>
+          <div style="font-size:13px;color:#b8b0a0;line-height:1.6;white-space:pre-wrap;">${renderMarkdown(npc.description)}</div>
         </div>` : ''}
       ${npc.environments && npc.environments.length > 0 ? `
         <div style="margin-top:14px;">
@@ -7026,7 +7080,7 @@ function buildNPCDetailCard(npc) {
         <div style="margin-top:14px;">
           <div style="font-size:12px;color:#4a9a9a;letter-spacing:.08em;font-weight:700;
                       margin-bottom:6px;">NOTES</div>
-          <div style="font-size:13px;color:#b8b0a0;line-height:1.6;white-space:pre-wrap;">${npc.text}</div>
+          <div style="font-size:13px;color:#b8b0a0;line-height:1.6;white-space:pre-wrap;">${renderMarkdown(npc.text)}</div>
         </div>` : ''}
       ${npc.notes && npc.notes.length > 0 ? `
         <div style="margin-top:14px;">
@@ -7066,11 +7120,11 @@ function buildPCDetailCard(pc) {
     return `<div style="font-size:13px;line-height:1.6;margin-bottom:3px;">
       <strong style="color:#c9a87c;">${label}</strong> ${val}</div>`
   }
-  function absec(title, items) {
+  function absec(title, items, usesTotal) {
     if (!items || !items.length) return ''
     return `<div style="margin-top:14px;">
       <div style="font-size:15px;color:#4a9a9a;letter-spacing:.08em;font-weight:700;
-                  margin-bottom:6px;">${title}</div>
+                  margin-bottom:6px;">${title}${usesTotal ? ` <span style="font-size:11px;color:#888;font-weight:400;letter-spacing:normal;">(${usesTotal} per round)</span>` : ''}</div>
       ${items.map(it => `<div style="margin-bottom:12px;font-size:13px;line-height:1.6;white-space:pre-wrap;">${it.name ? `<strong>${it.name}${statBlockUsageStr(it)}.</strong> ` : ''}${renderMarkdown((it.desc||it.text||'').trim())}</div>`).join('')}
     </div>`
   }
@@ -7124,7 +7178,7 @@ function buildPCDetailCard(pc) {
         Delete
       </button>
     </div>
-    <div style="background:#262F35;border:none;border-radius:6px;
+    <div style="background:#262F35;border:4px solid #1A1C1E;border-radius:6px;
                 padding:20px;max-width:840px;font-family:var(--app-font);color:#e0d5c5;">
       <div style="margin-bottom:8px;position:relative;padding-bottom:${pc.portrait ? '12px' : '0'};">
         ${pc.portrait ? `
@@ -7290,7 +7344,7 @@ function buildPCDetailCard(pc) {
       ${absec('ACTIONS', pc.actions)}
       ${absec('BONUS ACTIONS', pc.bonusActions)}
       ${absec('REACTIONS', pc.reactions)}
-      ${absec('LEGENDARY ACTIONS', pc.legendaryActions)}
+      ${absec('LEGENDARY ACTIONS', pc.legendaryActions, pc.legendaryActionUses)}
       ${(() => {
         // Get spells from selectedSpells or _draft, or convert from raw spells
         let spells = pc.selectedSpells || pc._draft?.selectedSpells || []
@@ -7663,9 +7717,9 @@ function renderSpellList(spells) {
     const isThirdParty = s.thirdParty === true
     return `
     <div onclick="showSpell('${s.name.replace(/'/g, "\\'")}')"
-      style="background:#262F35;border:1px solid #1e2d4a;padding:12px;border-radius:4px;
+      style="background:#262F35;border:4px solid #1A1C1E;padding:12px;border-radius:4px;
              margin-bottom:6px;cursor:pointer;"
-      onmouseover="this.style.borderColor='#4a9a9a'" onmouseout="this.style.borderColor='#1e2d4a'">
+      onmouseover="this.style.borderColor='#4a9a9a'" onmouseout="this.style.borderColor='#1A1C1E'">
       <div style="display:flex;align-items:center;gap:8px;margin-bottom:2px;">
         <div style="font-weight:bold;color:#7B9BA8;">${s.name}</div>
         ${isHomebrew ? `<span style="background:#4a9a9a;color:#e0d5c5;font-size:10px;
@@ -7834,8 +7888,8 @@ function renderPlayerGrid(players, gridId) {
   }
   grid.innerHTML = players.map(p => `
     <div onclick="showPlayer('${p.uid.replace(/'/g, "\\'")}')"
-      style="background:#262F35;border:1px solid #1e2d4a;padding:14px;border-radius:5px;cursor:pointer;position:relative;"
-      onmouseover="this.style.borderColor='#4a9a9a'" onmouseout="this.style.borderColor='#1e2d4a'">
+      style="background:#262F35;border:4px solid #1A1C1E;padding:14px;border-radius:5px;cursor:pointer;position:relative;"
+      onmouseover="this.style.borderColor='#4a9a9a'" onmouseout="this.style.borderColor='#1A1C1E'">
       ${p.portrait || p._draft?.portrait ? `
         <img src="${p.portrait || p._draft?.portrait}" style="position:absolute;top:8px;right:8px;width:40px;height:40px;
              border-radius:50%;object-fit:cover;border:2px solid #4587A2;">
@@ -8339,7 +8393,7 @@ function createAdventure() {
   `
   form.innerHTML = `
     <input type="text" id="adventure-name-input" placeholder="Adventure name..."
-      style="width:100%;box-sizing:border-box;background:#262F35;border:1px solid #2a3a5a;
+      style="width:100%;box-sizing:border-box;background:#262F35;border:1px solid #1A1C1E;
              color:#e0d5c5;padding:8px 12px;border-radius:4px;font-family:var(--app-font);
              font-size:13px;margin-bottom:8px;"
       onkeydown="if(event.key==='Enter')document.getElementById('adventure-create-btn').click();if(event.key==='Escape')document.getElementById('adventure-create-form').remove()" />
@@ -8705,10 +8759,10 @@ function renderAdventuresSection() {
         <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;">
           ${adventures.map(adv => `
             <div onclick="openAdventure('${adv.id}')"
-              style="background:#262F35;border:1px solid #1e2d4a;padding:14px;border-radius:5px;
+              style="background:#262F35;border:4px solid #1A1C1E;padding:14px;border-radius:5px;
                      cursor:pointer;"
               onmouseover="this.style.borderColor='#4a9a9a'"
-              onmouseout="this.style.borderColor='#1e2d4a'">
+              onmouseout="this.style.borderColor='#1A1C1E'">
               <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
                 <div style="flex:1;font-weight:bold;font-size:14px;color:#e0d5c5;">
                   ${adv.name}
@@ -9067,8 +9121,42 @@ function autoLoad() {
         console.log(`[Short Rest Migration] Converted ${shortRestMigratedCount} monster entry/entries from "Recharges after short rest" to "#/Short Rest"`)
       }
 
+      // One-time migration: backfill savingThrows/skills/proficiencyBonus/selectedSpells/
+      // spellSaveDC/spellAttackMod on monsters imported before parseMonsterNode() started
+      // deriving these structured fields at import time (see deriveStructuredMonsterFields).
+      // Skips custom (_draft-bearing) monsters, which already carry their own structured
+      // data. Uses a dedicated _structuredFieldsMigrated marker (set unconditionally once a
+      // monster is processed) rather than re-checking field presence, since a monster with
+      // genuinely zero spells/saving throws would otherwise look "unmigrated" forever and
+      // re-run this on every launch.
+      let structuredFieldsMigratedCount = 0
+      let profBonusTraitsStripped = 0
+      const needsStructuredFieldsMigration = compendiumData.monsters.some(m => !m._draft && !m._structuredFieldsMigrated)
+      if (needsStructuredFieldsMigration) {
+        try {
+          saveSnapshot('pre-structured-fields-migration', { monsters: compendiumData.monsters, spells: compendiumData.spells })
+        } catch (err) {
+          console.error('Could not save pre-structured-fields-migration snapshot:', err)
+        }
+        for (const monster of compendiumData.monsters) {
+          if (monster._draft || monster._structuredFieldsMigrated) continue
+          const derived = deriveStructuredMonsterFields(monster)
+          if (Object.keys(derived).length) {
+            Object.assign(monster, derived)
+            structuredFieldsMigratedCount++
+            if (derived.proficiencyBonus && Array.isArray(monster.traits)) {
+              const before = monster.traits.length
+              monster.traits = monster.traits.filter(t => (t.name || '').trim().toLowerCase() !== 'proficiency bonus')
+              if (monster.traits.length < before) profBonusTraitsStripped++
+            }
+          }
+          monster._structuredFieldsMigrated = true
+        }
+        console.log(`[Structured Fields Migration] Backfilled structured fields on ${structuredFieldsMigratedCount} monster(s), stripped redundant Proficiency Bonus trait from ${profBonusTraitsStripped}`)
+      }
+
       // Save if either cleanup or migration occurred
-      if (undefinedTagsCleaned > 0 || monstersMigrated > 0 || sourceMigratedCount > 0 || spellSourceNormalized > 0 || damageMigratedCount > 0 || shortRestMigratedCount > 0) {
+      if (undefinedTagsCleaned > 0 || monstersMigrated > 0 || sourceMigratedCount > 0 || spellSourceNormalized > 0 || damageMigratedCount > 0 || shortRestMigratedCount > 0 || needsStructuredFieldsMigration) {
         saveCompendium({ monsters: compendiumData.monsters, spells: compendiumData.spells })
       }
     } catch (err) {
